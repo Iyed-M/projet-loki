@@ -1,0 +1,73 @@
+// 1. Find the containers to collect: only the ones with the label logging=alloy
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "5s" // default is 1m: replicas started after Alloy were missed
+
+  filter {
+    name   = "label"
+    values = ["logging=alloy"]
+  }
+}
+
+// 2. Turn Docker metadata into Loki labels
+discovery.relabel "containers" {
+  targets = []
+
+  // service = the docker compose service name (app, nginx)
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  // container = the container name (projet-loki-app-1, ...) = which replica
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+// 3. Read the logs of those containers
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.containers.rules
+  forward_to    = [loki.process.json.receiver]
+}
+
+// 4. Parse the JSON lines
+loki.process "json" {
+  stage.json {
+    expressions = {
+      ts         = "ts",
+      level      = "level",
+      request_id = "request_id",
+    }
+  }
+
+  // use the time written in the log line, not the time Alloy read it
+  stage.timestamp {
+    source = "ts"
+    format = "RFC3339"
+  }
+
+  // level is a label: few values (info, warning, error), good for filtering
+  stage.labels {
+    values = { level = "" }
+  }
+
+  // request_id is NOT a label: a new value for every request would create
+  // millions of streams and kill Loki. It goes in structured metadata instead.
+  stage.structured_metadata {
+    values = { request_id = "" }
+  }
+
+  forward_to = [loki.write.loki.receiver]
+}
+
+// 5. Send everything to Loki
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
