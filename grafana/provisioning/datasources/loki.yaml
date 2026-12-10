@@ -1,0 +1,20 @@
+apiVersion: 1
+
+datasources:
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    isDefault: true
+    jsonData:
+      maxLines: 1000
+      # Makes request_id clickable in any log line: it opens all the lines
+      # (nginx + app) of that same request.
+      derivedFields:
+        - name: request_id
+          matcherType: label
+          matcherRegex: request_id
+          datasourceUid: loki
+          url: '{service=~".+"} | request_id="${__value.raw}"'
+          urlDisplayLabel: All logs of this request
